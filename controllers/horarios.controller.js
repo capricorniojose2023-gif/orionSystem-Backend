@@ -1,4 +1,4 @@
-const { sql, poolPromise } = require('../config/database');
+const { pool } = require('../config/database');
 
 // =====================================================
 // OBTENER TODOS LOS HORARIOS
@@ -6,9 +6,7 @@ const { sql, poolPromise } = require('../config/database');
 
 const obtenerHorarios = async (req, res) => {
     try {
-        const pool = await poolPromise;
-
-        const result = await pool.request().query(`
+        const result = await pool.query(`
             SELECT
                 id_horario,
                 hora_inicio,
@@ -19,7 +17,7 @@ const obtenerHorarios = async (req, res) => {
         `);
 
         res.json({
-            horarios: result.recordset
+            horarios: result.rows
         });
 
     } catch (error) {
@@ -47,28 +45,24 @@ const obtenerHorarioPorId = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
+        const result = await pool.query(`
+            SELECT
+                id_horario,
+                hora_inicio,
+                hora_fin,
+                activo
+            FROM horarios
+            WHERE id_horario = $1
+        `, [id_horario]);
 
-        const result = await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .query(`
-                SELECT
-                    id_horario,
-                    hora_inicio,
-                    hora_fin,
-                    activo
-                FROM horarios
-                WHERE id_horario = @id_horario
-            `);
-
-        if (result.recordset.length === 0) {
+        if (result.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Horario no encontrado'
             });
         }
 
         res.json({
-            horario: result.recordset[0]
+            horario: result.rows[0]
         });
 
     } catch (error) {
@@ -109,37 +103,23 @@ const crearHorario = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
-
-        const result = await pool.request()
-            .input('hora_inicio', sql.VarChar(8), hora_inicio)
-            .input(
-                'hora_fin',
-                sql.VarChar(8),
-                hora_fin || null
+        const result = await pool.query(`
+            INSERT INTO horarios (
+                hora_inicio,
+                hora_fin,
+                activo
             )
-            .input(
-                'activo',
-                sql.Bit,
-                activo !== undefined ? activo : true
-            )
-            .query(`
-                INSERT INTO horarios (
-                    hora_inicio,
-                    hora_fin,
-                    activo
-                )
-                OUTPUT INSERTED.*
-                VALUES (
-                    CAST(@hora_inicio AS TIME),
-                    CAST(@hora_fin AS TIME),
-                    @activo
-                )
-            `);
+            VALUES ($1::time, $2::time, $3)
+            RETURNING *
+        `, [
+            hora_inicio,
+            hora_fin || null,
+            activo !== undefined ? activo : true
+        ]);
 
         res.status(201).json({
             mensaje: 'Horario creado correctamente',
-            horario: result.recordset[0]
+            horario: result.rows[0]
         });
 
     } catch (error) {
@@ -188,44 +168,36 @@ const actualizarHorario = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
+        const existe = await pool.query(`
+            SELECT id_horario
+            FROM horarios
+            WHERE id_horario = $1
+        `, [id_horario]);
 
-        const existe = await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .query(`
-                SELECT id_horario
-                FROM horarios
-                WHERE id_horario = @id_horario
-            `);
-
-        if (existe.recordset.length === 0) {
+        if (existe.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Horario no encontrado'
             });
         }
 
-        const result = await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .input('hora_inicio', sql.VarChar(8), hora_inicio)
-            .input(
-                'hora_fin',
-                sql.VarChar(8),
-                hora_fin || null
-            )
-            .input('activo', sql.Bit, activo)
-            .query(`
-                UPDATE horarios
-                SET
-                    hora_inicio = CAST(@hora_inicio AS TIME),
-                    hora_fin = CAST(@hora_fin AS TIME),
-                    activo = @activo
-                OUTPUT INSERTED.*
-                WHERE id_horario = @id_horario
-            `);
+        const result = await pool.query(`
+            UPDATE horarios
+            SET
+                hora_inicio = $1::time,
+                hora_fin = $2::time,
+                activo = $3
+            WHERE id_horario = $4
+            RETURNING *
+        `, [
+            hora_inicio,
+            hora_fin || null,
+            activo,
+            id_horario
+        ]);
 
         res.json({
             mensaje: 'Horario actualizado correctamente',
-            horario: result.recordset[0]
+            horario: result.rows[0]
         });
 
     } catch (error) {
@@ -253,43 +225,35 @@ const eliminarHorario = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
+        const existe = await pool.query(`
+            SELECT id_horario
+            FROM horarios
+            WHERE id_horario = $1
+        `, [id_horario]);
 
-        const existe = await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .query(`
-                SELECT id_horario
-                FROM horarios
-                WHERE id_horario = @id_horario
-            `);
-
-        if (existe.recordset.length === 0) {
+        if (existe.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Horario no encontrado'
             });
         }
 
         // Verificar si existen citas relacionadas
-        const citas = await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .query(`
-                SELECT COUNT(*) AS cantidad
-                FROM citas
-                WHERE id_horario = @id_horario
-            `);
+        const citas = await pool.query(`
+            SELECT COUNT(*) AS cantidad
+            FROM citas
+            WHERE id_horario = $1
+        `, [id_horario]);
 
-        if (citas.recordset[0].cantidad > 0) {
+        if (parseInt(citas.rows[0].cantidad) > 0) {
             return res.status(409).json({
                 mensaje: 'No se puede eliminar el horario porque tiene citas relacionadas'
             });
         }
 
-        await pool.request()
-            .input('id_horario', sql.Int, id_horario)
-            .query(`
-                DELETE FROM horarios
-                WHERE id_horario = @id_horario
-            `);
+        await pool.query(`
+            DELETE FROM horarios
+            WHERE id_horario = $1
+        `, [id_horario]);
 
         res.json({
             mensaje: 'Horario eliminado correctamente'

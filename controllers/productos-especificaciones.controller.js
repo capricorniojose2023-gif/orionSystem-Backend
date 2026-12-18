@@ -1,13 +1,11 @@
-const { sql, poolPromise } = require('../config/database');
+const { pool } = require('../config/database');
 
 // =====================================================
 // OBTENER TODAS LAS ESPECIFICACIONES
 // =====================================================
 const obtenerEspecificaciones = async (req, res) => {
     try {
-        const pool = await poolPromise;
-
-        const result = await pool.request().query(`
+        const result = await pool.query(`
             SELECT
                 pe.id_especificacion,
                 pe.id_producto,
@@ -21,7 +19,7 @@ const obtenerEspecificaciones = async (req, res) => {
             ORDER BY pe.id_producto, pe.orden, pe.id_especificacion
         `);
 
-        res.json(result.recordset);
+        res.json(result.rows);
 
     } catch (error) {
         console.error('Error obteniendo especificaciones:', error);
@@ -41,23 +39,19 @@ const obtenerEspecificacionesPorProducto = async (req, res) => {
     try {
         const { id_producto } = req.params;
 
-        const pool = await poolPromise;
+        const result = await pool.query(`
+            SELECT
+                id_especificacion,
+                id_producto,
+                nombre,
+                valor,
+                orden
+            FROM producto_especificaciones
+            WHERE id_producto = $1
+            ORDER BY orden, id_especificacion
+        `, [id_producto]);
 
-        const result = await pool.request()
-            .input('id_producto', sql.Int, id_producto)
-            .query(`
-                SELECT
-                    id_especificacion,
-                    id_producto,
-                    nombre,
-                    valor,
-                    orden
-                FROM producto_especificaciones
-                WHERE id_producto = @id_producto
-                ORDER BY orden, id_especificacion
-            `);
-
-        res.json(result.recordset);
+        res.json(result.rows);
 
     } catch (error) {
         console.error('Error obteniendo especificaciones del producto:', error);
@@ -77,31 +71,27 @@ const obtenerEspecificacionPorId = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const pool = await poolPromise;
+        const result = await pool.query(`
+            SELECT
+                pe.id_especificacion,
+                pe.id_producto,
+                p.nombre AS producto,
+                pe.nombre,
+                pe.valor,
+                pe.orden
+            FROM producto_especificaciones pe
+            INNER JOIN productos p
+                ON pe.id_producto = p.id_producto
+            WHERE pe.id_especificacion = $1
+        `, [id]);
 
-        const result = await pool.request()
-            .input('id', sql.Int, id)
-            .query(`
-                SELECT
-                    pe.id_especificacion,
-                    pe.id_producto,
-                    p.nombre AS producto,
-                    pe.nombre,
-                    pe.valor,
-                    pe.orden
-                FROM producto_especificaciones pe
-                INNER JOIN productos p
-                    ON pe.id_producto = p.id_producto
-                WHERE pe.id_especificacion = @id
-            `);
-
-        if (result.recordset.length === 0) {
+        if (result.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Especificación no encontrada'
             });
         }
 
-        res.json(result.recordset[0]);
+        res.json(result.rows[0]);
 
     } catch (error) {
         console.error('Error obteniendo especificación:', error);
@@ -132,49 +122,39 @@ const crearEspecificacion = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
-
         // Verificar que el producto exista
-        const producto = await pool.request()
-            .input('id_producto', sql.Int, id_producto)
-            .query(`
-                SELECT id_producto
-                FROM productos
-                WHERE id_producto = @id_producto
-            `);
+        const producto = await pool.query(`
+            SELECT id_producto
+            FROM productos
+            WHERE id_producto = $1
+        `, [id_producto]);
 
-        if (producto.recordset.length === 0) {
+        if (producto.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'El producto no existe'
             });
         }
 
-        const result = await pool.request()
-            .input('id_producto', sql.Int, id_producto)
-            .input('nombre', sql.VarChar(100), nombre)
-            .input('valor', sql.VarChar(200), valor)
-            .input('orden', sql.Int, orden ?? 1)
-            .query(`
-                INSERT INTO producto_especificaciones
-                (
-                    id_producto,
-                    nombre,
-                    valor,
-                    orden
-                )
-                OUTPUT INSERTED.*
-                VALUES
-                (
-                    @id_producto,
-                    @nombre,
-                    @valor,
-                    @orden
-                )
-            `);
+        const result = await pool.query(`
+            INSERT INTO producto_especificaciones
+            (
+                id_producto,
+                nombre,
+                valor,
+                orden
+            )
+            VALUES ($1, $2, $3, $4)
+            RETURNING *
+        `, [
+            id_producto,
+            nombre,
+            valor,
+            orden ?? 1
+        ]);
 
         res.status(201).json({
             mensaje: 'Especificación creada correctamente',
-            especificacion: result.recordset[0]
+            especificacion: result.rows[0]
         });
 
     } catch (error) {
@@ -208,42 +188,38 @@ const actualizarEspecificacion = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
+        const existente = await pool.query(`
+            SELECT id_especificacion
+            FROM producto_especificaciones
+            WHERE id_especificacion = $1
+        `, [id]);
 
-        const existente = await pool.request()
-            .input('id', sql.Int, id)
-            .query(`
-                SELECT id_especificacion
-                FROM producto_especificaciones
-                WHERE id_especificacion = @id
-            `);
-
-        if (existente.recordset.length === 0) {
+        if (existente.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Especificación no encontrada'
             });
         }
 
-        const result = await pool.request()
-            .input('id', sql.Int, id)
-            .input('id_producto', sql.Int, id_producto)
-            .input('nombre', sql.VarChar(100), nombre)
-            .input('valor', sql.VarChar(200), valor)
-            .input('orden', sql.Int, orden ?? 1)
-            .query(`
-                UPDATE producto_especificaciones
-                SET
-                    id_producto = @id_producto,
-                    nombre = @nombre,
-                    valor = @valor,
-                    orden = @orden
-                OUTPUT INSERTED.*
-                WHERE id_especificacion = @id
-            `);
+        const result = await pool.query(`
+            UPDATE producto_especificaciones
+            SET
+                id_producto = $1,
+                nombre = $2,
+                valor = $3,
+                orden = $4
+            WHERE id_especificacion = $5
+            RETURNING *
+        `, [
+            id_producto,
+            nombre,
+            valor,
+            orden ?? 1,
+            id
+        ]);
 
         res.json({
             mensaje: 'Especificación actualizada correctamente',
-            especificacion: result.recordset[0]
+            especificacion: result.rows[0]
         });
 
     } catch (error) {
@@ -264,17 +240,13 @@ const eliminarEspecificacion = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const pool = await poolPromise;
+        const result = await pool.query(`
+            DELETE FROM producto_especificaciones
+            WHERE id_especificacion = $1
+            RETURNING *
+        `, [id]);
 
-        const result = await pool.request()
-            .input('id', sql.Int, id)
-            .query(`
-                DELETE FROM producto_especificaciones
-                OUTPUT DELETED.*
-                WHERE id_especificacion = @id
-            `);
-
-        if (result.recordset.length === 0) {
+        if (result.rows.length === 0) {
             return res.status(404).json({
                 mensaje: 'Especificación no encontrada'
             });
@@ -282,7 +254,7 @@ const eliminarEspecificacion = async (req, res) => {
 
         res.json({
             mensaje: 'Especificación eliminada correctamente',
-            especificacion: result.recordset[0]
+            especificacion: result.rows[0]
         });
 
     } catch (error) {
