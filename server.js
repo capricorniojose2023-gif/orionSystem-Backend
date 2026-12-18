@@ -5,8 +5,7 @@ require('dotenv').config();
 const swaggerUi = require('swagger-ui-express');
 const swaggerSpec = require('./docs/swagger');
 
-// Importamos el pool de PostgreSQL en lugar de poolPromise de SQL Server
-const { Pool } = require('pg');
+const { pool } = require('./config/database');
 
 const licenciasRoutes = require('./routes/licencias.routes');
 const productosRoutes = require('./routes/productos.routes');
@@ -26,19 +25,28 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 
-// Configurar la conexión a PostgreSQL (Supabase)
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
-});
+const allowedOrigins = [
+    'https://web-orion-system.vercel.app',
+    'http://localhost:5173'
+];
 
 // ========================================
 // MIDDLEWARES
 // ========================================
 
-app.use(cors());
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+        return callback(new Error('Origen no permitido por CORS'));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true
+}));
+
+app.options('*', cors());
 app.use(express.json());
 
 // ========================================
@@ -102,6 +110,20 @@ app.get('/api/test-db', async (req, res) => {
             error: error.message
         });
     }
+});
+
+// ========================================
+// MANEJO CENTRALIZADO DE ERRORES
+// ========================================
+
+app.use((err, req, res, next) => {
+    console.error('Error no controlado:', err);
+    if (res.headersSent) {
+        return next(err);
+    }
+    return res.status(err.status || 500).json({
+        mensaje: err.message || 'Error interno del servidor'
+    });
 });
 
 // ========================================
