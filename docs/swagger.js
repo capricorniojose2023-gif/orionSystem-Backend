@@ -1,4 +1,4 @@
-
+const path = require('path');
 const swaggerJsdoc = require('swagger-jsdoc');
 
 const options = {
@@ -13,6 +13,10 @@ const options = {
         },
 
         servers: [
+            {
+                url: 'https://orionsystem-backend.onrender.com',
+                description: 'Servidor producción (Render)'
+            },
             {
                 url: 'http://localhost:3000',
                 description: 'Servidor local'
@@ -30,7 +34,7 @@ const options = {
         }
     },
 
-    apis: ['./routes/*.routes.js']
+    apis: [path.join(__dirname, '../routes/*.routes.js')]
 };
 
 const swaggerSpec = swaggerJsdoc(options);

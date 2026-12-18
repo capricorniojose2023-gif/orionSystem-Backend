@@ -6,11 +6,17 @@ const pool = new Pool({
   ssl: {
     rejectUnauthorized: false
   },
-  family: 4 // <--- Añade esto aquí para forzar IPv4 en Render
+  max: 3,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
 });
 
 pool.on('connect', () => {
   console.log('Base de datos conectada exitosamente a Supabase (PostgreSQL)');
+});
+
+pool.on('error', (err) => {
+  console.error('Error inesperado en el pool de PostgreSQL:', err.message);
 });
 
 module.exports = {
