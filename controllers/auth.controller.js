@@ -1,4 +1,4 @@
-const { sql, poolPromise } = require('../config/database');
+const { pool } = require('../config/database');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 
@@ -15,11 +15,8 @@ const login = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
-
-        const result = await pool.request()
-            .input('email', sql.VarChar(150), email)
-            .query(`
+        const result = await pool.query(
+            `
                 SELECT
                     u.id_usuario,
                     u.id_rol,
@@ -33,16 +30,18 @@ const login = async (req, res) => {
                 FROM usuarios u
                 INNER JOIN roles r
                     ON u.id_rol = r.id_rol
-                WHERE u.email = @email
-            `);
+                WHERE LOWER(u.email) = LOWER($1)
+            `,
+            [email.trim()]
+        );
 
-        if (result.recordset.length === 0) {
+        if (result.rows.length === 0) {
             return res.status(401).json({
                 mensaje: 'Correo o contraseña incorrectos'
             });
         }
 
-        const usuario = result.recordset[0];
+        const usuario = result.rows[0];
 
         if (!usuario.activo) {
             return res.status(403).json({
@@ -52,12 +51,18 @@ const login = async (req, res) => {
 
         const passwordValida = await bcrypt.compare(
             password,
-            usuario.password_hash
+            usuario.password_hash || ''
         );
 
         if (!passwordValida) {
             return res.status(401).json({
                 mensaje: 'Correo o contraseña incorrectos'
+            });
+        }
+
+        if (!process.env.JWT_SECRET) {
+            return res.status(500).json({
+                mensaje: 'Falta configurar JWT_SECRET en el servidor'
             });
         }
 
@@ -73,15 +78,16 @@ const login = async (req, res) => {
             }
         );
 
-        await pool.request()
-            .input('id_usuario', sql.Int, usuario.id_usuario)
-            .query(`
+        await pool.query(
+            `
                 UPDATE usuarios
-                SET ultimo_acceso = SYSDATETIME()
-                WHERE id_usuario = @id_usuario
-            `);
+                SET ultimo_acceso = NOW()
+                WHERE id_usuario = $1
+            `,
+            [usuario.id_usuario]
+        );
 
-        res.json({
+        return res.json({
             mensaje: 'Inicio de sesión correcto',
             token,
             usuario: {
@@ -93,10 +99,9 @@ const login = async (req, res) => {
                 telefono: usuario.telefono
             }
         });
-
     } catch (error) {
         console.error('Error en login:', error);
-        res.status(500).json({
+        return res.status(500).json({
             mensaje: 'Error interno del servidor',
             error: error.message
         });
@@ -116,13 +121,14 @@ const registrarUsuario = async (req, res) => {
             });
         }
 
-        const pool = await poolPromise;
+        const emailNormalizado = email.trim().toLowerCase();
 
-        const usuarioExistente = await pool.request()
-            .input('email', sql.VarChar(150), email)
-            .query('SELECT id_usuario FROM usuarios WHERE email = @email');
+        const usuarioExistente = await pool.query(
+            'SELECT id_usuario FROM usuarios WHERE LOWER(email) = $1',
+            [emailNormalizado]
+        );
 
-        if (usuarioExistente.recordset.length > 0) {
+        if (usuarioExistente.rows.length > 0) {
             return res.status(409).json({
                 mensaje: 'El correo electrónico ya se encuentra registrado'
             });
@@ -131,28 +137,45 @@ const registrarUsuario = async (req, res) => {
         const saltRounds = 10;
         const password_hash = await bcrypt.hash(password, saltRounds);
 
-        const id_rol = 2; 
+        const id_rol = 2;
         const activo = true;
-        const aceptaTerminosValor = acepta_terminos !== undefined ? acepta_terminos : true;
+        const aceptaTerminosValor = acepta_terminos !== undefined ? Boolean(acepta_terminos) : true;
 
-        await pool.request()
-            .input('id_rol', sql.Int, id_rol)
-            .input('nombre_completo', sql.VarChar(150), nombre)
-            .input('email', sql.VarChar(150), email)
-            .input('password_hash', sql.VarChar(255), password_hash)
-            .input('activo', sql.Bit, activo)
-            .input('acepta_terminos', sql.Bit, aceptaTerminosValor)
-            .query(`
-                INSERT INTO usuarios (id_rol, nombre_completo, email, password_hash, activo, acepta_terminos, fecha_registro)
-                VALUES (@id_rol, @nombre_completo, @email, @password_hash, @activo, @acepta_terminos, SYSDATETIME())
-            `);
+        const insertResult = await pool.query(
+            `
+                INSERT INTO usuarios (
+                    id_rol,
+                    nombre_completo,
+                    email,
+                    password_hash,
+                    activo,
+                    acepta_terminos,
+                    fecha_registro
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                RETURNING id_usuario, id_rol, nombre_completo, email, activo, acepta_terminos
+            `,
+            [
+                id_rol,
+                nombre.trim(),
+                emailNormalizado,
+                password_hash,
+                activo,
+                aceptaTerminosValor
+            ]
+        );
 
         return res.status(201).json({
-            mensaje: 'Usuario registrado correctamente'
+            mensaje: 'Usuario registrado correctamente',
+            usuario: insertResult.rows[0]
         });
-
     } catch (error) {
         console.error('Error en registro:', error);
+        if (error.code === '23505') {
+            return res.status(409).json({
+                mensaje: 'El correo electrónico ya se encuentra registrado'
+            });
+        }
         return res.status(500).json({
             mensaje: 'Error interno del servidor',
             error: error.message
@@ -171,7 +194,6 @@ const googleLogin = async (req, res) => {
             return res.status(400).json({ mensaje: 'Token de Google no proporcionado' });
         }
 
-        // Consultar los datos del usuario en Google usando el access_token
         const googleResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
             headers: {
                 Authorization: `Bearer ${token}`
@@ -183,19 +205,16 @@ const googleLogin = async (req, res) => {
         }
 
         const googleUser = await googleResponse.json();
-        const { email, name } = googleUser;
+        const email = googleUser.email ? googleUser.email.trim().toLowerCase() : null;
+        const name = googleUser.name;
 
         if (!email) {
             return res.status(400).json({ mensaje: 'No se pudo obtener el correo de Google' });
         }
 
-        const pool = await poolPromise;
-
-        // Verificar si el usuario ya existe en SQL Server
-        let result = await pool.request()
-            .input('email', sql.VarChar(150), email)
-            .query(`
-                SELECT 
+        let result = await pool.query(
+            `
+                SELECT
                     u.id_usuario,
                     u.id_rol,
                     u.nombre_completo,
@@ -205,35 +224,36 @@ const googleLogin = async (req, res) => {
                     r.nombre AS rol
                 FROM usuarios u
                 INNER JOIN roles r ON u.id_rol = r.id_rol
-                WHERE u.email = @email
-            `);
+                WHERE LOWER(u.email) = $1
+            `,
+            [email]
+        );
 
-        let usuario;
-
-        if (result.recordset.length === 0) {
-            // Si el usuario no existe, lo registramos automáticamente con Google
+        if (result.rows.length === 0) {
             const id_rol = 2; // Rol CLIENTE por defecto
             const password_hash = ''; // Sin contraseña local
             const activo = true;
             const acepta_terminos = true;
 
-            await pool.request()
-                .input('id_rol', sql.Int, id_rol)
-                .input('nombre_completo', sql.VarChar(150), name || 'Usuario Google')
-                .input('email', sql.VarChar(150), email)
-                .input('password_hash', sql.VarChar(255), password_hash)
-                .input('activo', sql.Bit, activo)
-                .input('acepta_terminos', sql.Bit, acepta_terminos)
-                .query(`
-                    INSERT INTO usuarios (id_rol, nombre_completo, email, password_hash, activo, acepta_terminos, fecha_registro)
-                    VALUES (@id_rol, @nombre_completo, @email, @password_hash, @activo, @acepta_terminos, SYSDATETIME())
-                `);
+            await pool.query(
+                `
+                    INSERT INTO usuarios (
+                        id_rol,
+                        nombre_completo,
+                        email,
+                        password_hash,
+                        activo,
+                        acepta_terminos,
+                        fecha_registro
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                `,
+                [id_rol, name || 'Usuario Google', email, password_hash, activo, acepta_terminos]
+            );
 
-            // Consultar de nuevo para obtener el registro completo
-            result = await pool.request()
-                .input('email', sql.VarChar(150), email)
-                .query(`
-                    SELECT 
+            result = await pool.query(
+                `
+                    SELECT
                         u.id_usuario,
                         u.id_rol,
                         u.nombre_completo,
@@ -243,17 +263,24 @@ const googleLogin = async (req, res) => {
                         r.nombre AS rol
                     FROM usuarios u
                     INNER JOIN roles r ON u.id_rol = r.id_rol
-                    WHERE u.email = @email
-                `);
+                    WHERE LOWER(u.email) = $1
+                `,
+                [email]
+            );
         }
 
-        usuario = result.recordset[0];
+        const usuario = result.rows[0];
 
         if (!usuario.activo) {
             return res.status(403).json({ mensaje: 'El usuario se encuentra inactivo' });
         }
 
-        // Generar token JWT de la aplicación
+        if (!process.env.JWT_SECRET) {
+            return res.status(500).json({
+                mensaje: 'Falta configurar JWT_SECRET en el servidor'
+            });
+        }
+
         const jwtToken = jwt.sign(
             {
                 id_usuario: usuario.id_usuario,
@@ -264,16 +291,16 @@ const googleLogin = async (req, res) => {
             { expiresIn: '8h' }
         );
 
-        // Actualizar último acceso
-        await pool.request()
-            .input('id_usuario', sql.Int, usuario.id_usuario)
-            .query(`
+        await pool.query(
+            `
                 UPDATE usuarios
-                SET ultimo_acceso = SYSDATETIME()
-                WHERE id_usuario = @id_usuario
-            `);
+                SET ultimo_acceso = NOW()
+                WHERE id_usuario = $1
+            `,
+            [usuario.id_usuario]
+        );
 
-        res.json({
+        return res.json({
             mensaje: 'Inicio de sesión con Google exitoso',
             token: jwtToken,
             usuario: {
@@ -285,10 +312,9 @@ const googleLogin = async (req, res) => {
                 telefono: usuario.telefono
             }
         });
-
     } catch (error) {
         console.error('Error en googleLogin:', error);
-        res.status(500).json({
+        return res.status(500).json({
             mensaje: 'Error interno del servidor al procesar Google login',
             error: error.message
         });
